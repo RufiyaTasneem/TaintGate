@@ -8,3 +8,4 @@ node_modules/
 dashboard-ui/node_modules/
 dashboard-ui/dist/
 logs/*.jsonl
+data/uploads/

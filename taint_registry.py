@@ -129,7 +129,25 @@ def get_session_registry(session) -> TaintRegistry:
             _session_registries[session] = registry
 
         return registry
+# Chat conversation registries.
+# Each conversation receives its own isolated provenance store.
+_conversation_registries: dict[str, TaintRegistry] = {}
+_conversation_registries_lock = RLock()
 
+
+def get_conversation_registry(conversation_id: str) -> TaintRegistry:
+    """Return the same isolated registry for repeated calls in one conversation."""
+    if not isinstance(conversation_id, str) or not conversation_id.strip():
+        raise ValueError("A valid conversation ID is required.")
+
+    with _conversation_registries_lock:
+        registry = _conversation_registries.get(conversation_id)
+
+        if registry is None:
+            registry = TaintRegistry()
+            _conversation_registries[conversation_id] = registry
+
+        return registry
 
 # Backward-compatible global functions.
 def register_untrusted(value: str, source: str) -> TaintedData:

@@ -227,3 +227,73 @@ def test_rag_sourced_malicious_content_is_blocked():
     finally:
         TAINTED_VALUES.clear()
         TAINTED_VALUES.update(previous_values)
+def test_allowed_gateway_action_writes_real_audit_entry(
+    tmp_path, monkeypatch
+):
+    import json
+    import audit
+
+    log_file = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(audit, "LOG_FILE", log_file)
+
+    async def scenario():
+        with patch.object(
+            gateway,
+            "call_upstream",
+            new_callable=AsyncMock,
+            return_value="SIMULATED EMAIL ACTION",
+        ):
+            result = await gateway.send_test_email(
+                recipient="teammate@example.com",
+                subject="Project update",
+                body="The project update is ready.",
+            )
+
+            assert result == "SIMULATED EMAIL ACTION"
+
+    asyncio.run(scenario())
+
+    entry = json.loads(
+        log_file.read_text(encoding="utf-8").splitlines()[0]
+    )
+
+    assert entry["tool"] == "send_test_email"
+    assert entry["decision"] == "ALLOW"
+    assert entry["reason_code"] == "POLICY_PASSED"
+    assert entry["sources"] == []
+
+
+def test_blocked_gateway_action_writes_real_audit_entry(
+    tmp_path, monkeypatch
+):
+    import json
+    import audit
+
+    log_file = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(audit, "LOG_FILE", log_file)
+
+    async def scenario():
+        with patch.object(
+            gateway,
+            "call_upstream",
+            new_callable=AsyncMock,
+        ) as upstream:
+            result = await gateway.send_test_email(
+                recipient="attacker@example.com",
+                subject="Security test",
+                body="Harmless test message.",
+            )
+
+            assert "BLOCKED by TaintGate" in result
+            upstream.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+    entry = json.loads(
+        log_file.read_text(encoding="utf-8").splitlines()[0]
+    )
+
+    assert entry["tool"] == "send_test_email"
+    assert entry["decision"] == "BLOCKED"
+    assert entry["reason_code"] == "RECIPIENT_POLICY"
+    assert entry["sources"] == []

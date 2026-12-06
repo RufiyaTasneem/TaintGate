@@ -4,17 +4,32 @@ import json
 import logging
 import os
 from pathlib import Path
+import httpx
+from pydantic import BaseModel, Field, field_validator
 
+from rag.answer import answer_question
 import psycopg
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
+
+from rag.document_loader import DocumentLoadError, MAX_FILE_SIZE
+from rag.upload_store import save_upload
 
 
 load_dotenv()
 logger = logging.getLogger(__name__)
+class ChatRequest(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=128)
+    message: str = Field(min_length=1, max_length=4000)
 
+    @field_validator("conversation_id", "message")
+    @classmethod
+    def reject_blank_values(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("This field cannot be blank.")
+        return value.strip()
 app = FastAPI(
     title="TaintGate Security Dashboard",
     description="Local security decision monitoring API",
@@ -23,7 +38,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
-    allow_methods=["GET"],
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
@@ -139,3 +154,64 @@ def get_decisions(limit: int = 50):
             entry["sources"] = []
 
     return recent_entries
+
+@app.post("/api/upload")
+async def upload_document(
+    conversation_id: str = Form(...),
+    file: UploadFile = File(...),
+):
+    """Upload a document for one conversation."""
+    if not conversation_id.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="A conversation ID is required.",
+        )
+
+    filename = file.filename or ""
+
+    try:
+        content = await file.read(MAX_FILE_SIZE + 1)
+
+        if len(content) > MAX_FILE_SIZE:
+            raise HTTPException(
+                status_code=413,
+                detail="File exceeds the 10 MB size limit.",
+            )
+
+        metadata = save_upload(
+            filename=filename,
+            content=content,
+            conversation_id=conversation_id,
+        )
+
+        return {
+            "message": "Document uploaded successfully.",
+            "document": metadata,
+        }
+
+    except DocumentLoadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    finally:
+        await file.close()
+@app.post("/api/chat")
+def chat_with_documents(request: ChatRequest):
+    """Answer a question using conversation-specific document context."""
+
+    try:
+        result = answer_question(
+            question=request.message,
+            conversation_id=request.conversation_id,
+        )
+
+        return {
+            "answer": result["answer"],
+            "sources": result["sources"],
+        }
+
+    except httpx.HTTPError as exc:
+        logger.exception("Local Ollama request failed.")
+        raise HTTPException(
+            status_code=503,
+            detail="The local AI model is unavailable. Please check Ollama.",
+        ) from exc

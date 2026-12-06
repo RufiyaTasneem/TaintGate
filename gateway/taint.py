@@ -6,6 +6,7 @@ from taint_registry import (
     register_untrusted,
     find_tainted_sources,
     contains_tainted_data,
+    get_conversation_registry,
 )
 
 
@@ -31,4 +32,5 @@ __all__ = [
     "contains_tainted_data",
     "mark_untrusted",
     "is_untrusted",
+    "get_conversation_registry",
 ]

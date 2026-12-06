@@ -278,3 +278,46 @@ def test_registered_phrase_matches_with_word_boundaries():
         "security_review.txt" in match.sources
         for match in matches
     )
+
+def test_same_conversation_reuses_registry():
+    from gateway.taint import get_conversation_registry
+
+    first = get_conversation_registry("chat-test-1")
+    second = get_conversation_registry("chat-test-1")
+
+    assert first is second
+
+
+def test_different_conversations_have_separate_registries():
+    from gateway.taint import get_conversation_registry
+
+    first = get_conversation_registry("chat-test-2")
+    second = get_conversation_registry("chat-test-3")
+
+    assert first is not second
+
+
+def test_tainted_data_does_not_leak_between_conversations():
+    from gateway.taint import get_conversation_registry
+
+    registry_a = get_conversation_registry("chat-isolation-a")
+    registry_b = get_conversation_registry("chat-isolation-b")
+
+    secret = "PRIVATE_CONVERSATION_MARKER_98765"
+
+    registry_a.register_untrusted(
+        secret,
+        "private_document.txt",
+    )
+
+    assert registry_a.contains_tainted_data(secret)
+    assert not registry_b.contains_tainted_data(secret)
+
+
+def test_invalid_conversation_ids_are_rejected():
+    import pytest
+    from gateway.taint import get_conversation_registry
+
+    for conversation_id in ("", "   ", None, 123):
+        with pytest.raises(ValueError):
+            get_conversation_registry(conversation_id)
