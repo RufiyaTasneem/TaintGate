@@ -1,4 +1,5 @@
-﻿import { useRef, useState } from "react";
+﻿
+import { useRef, useState } from "react";
 import {
   Plus,
   Send,
@@ -7,21 +8,40 @@ import {
   LoaderCircle,
   ShieldCheck,
   Sparkles,
+  Check,
+  Ban,
 } from "lucide-react";
 
 const API = "http://127.0.0.1:8000";
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 
 function Chat() {
-  const [conversationId] = useState(() => crypto.randomUUID());
+  const [conversationId, setConversationId] = useState(
+    () => crypto.randomUUID()
+  );
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [documents, setDocuments] = useState([]);
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [processingActionId, setProcessingActionId] = useState("");
   const [error, setError] = useState("");
 
   const fileInputRef = useRef(null);
+
+  function startNewChat() {
+    if (sending || uploading || processingActionId) return;
+
+    setConversationId(crypto.randomUUID());
+    setMessages([]);
+    setDocuments([]);
+    setInput("");
+    setError("");
+
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  }
 
   async function uploadDocument(file) {
     if (!file) return;
@@ -86,10 +106,12 @@ function Chat() {
 
     setError("");
     setInput("");
+
     setMessages((previous) => [
       ...previous,
       { role: "user", content: message },
     ]);
+
     setSending(true);
 
     try {
@@ -116,6 +138,7 @@ function Chat() {
           role: "assistant",
           content: result.answer,
           sources: result.sources || [],
+          actionPreview: result.action_preview || null,
         },
       ]);
     } catch (chatError) {
@@ -124,6 +147,63 @@ function Chat() {
       );
     } finally {
       setSending(false);
+    }
+  }
+
+  async function handleAction(actionId, messageIndex, action) {
+    if (!actionId || processingActionId) return;
+
+    setProcessingActionId(actionId);
+    setError("");
+
+    try {
+      const response = await fetch(`${API}/api/actions/${action}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          conversation_id: conversationId,
+          action_id: actionId,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          result.detail || `Unable to ${action} the email action.`
+        );
+      }
+
+      let statusMessage = result.message;
+
+      if (result.status === "executed") {
+        statusMessage = `Simulated email action executed successfully. ${result.message}`;
+      } else if (result.status === "blocked") {
+        statusMessage = `TaintGate blocked the action. ${result.message}`;
+      } else if (result.status === "cancelled") {
+        statusMessage = result.message;
+      }
+
+      setMessages((previous) =>
+        previous.map((message, index) =>
+          index === messageIndex
+            ? {
+              ...message,
+              actionPreview: null,
+              actionStatus: result.status,
+              actionMessage: statusMessage,
+            }
+            : message
+        )
+      );
+    } catch (actionError) {
+      setError(
+        actionError.message || "Unable to process the email action."
+      );
+    } finally {
+      setProcessingActionId("");
     }
   }
 
@@ -138,9 +218,21 @@ function Chat() {
           </p>
         </div>
 
-        <div className="model-status">
-          <span className="status-dot" />
-          <span>Local AI · Qwen 2.5 3B</span>
+        <div className="chat-header-actions">
+          <div className="model-status">
+            <span className="status-dot" />
+            <span>Local AI · Qwen 2.5 3B</span>
+          </div>
+
+          <button
+            type="button"
+            className="new-chat-button"
+            onClick={startNewChat}
+            disabled={sending || uploading || !!processingActionId}
+          >
+            <Plus size={16} />
+            <span>New Chat</span>
+          </button>
         </div>
       </header>
 
@@ -157,7 +249,9 @@ function Chat() {
             <div className="welcome-icon">
               <Sparkles size={25} />
             </div>
+
             <h3>What would you like to explore?</h3>
+
             <p>
               Upload a document or ask a question about your local knowledge
               base. Your documents stay within this local TaintGate setup.
@@ -190,12 +284,106 @@ function Chat() {
               {message.sources?.length > 0 && (
                 <div className="message-sources">
                   <span>Sources</span>
+
                   {message.sources.map((source) => (
                     <span className="source-tag" key={source}>
                       <FileText size={12} />
                       {source}
                     </span>
                   ))}
+                </div>
+              )}
+
+              {message.actionPreview && (
+                <div className="email-preview">
+                  <div className="email-preview-header">
+                    <ShieldCheck size={18} />
+                    <strong>Email action preview</strong>
+                  </div>
+
+                  <div className="email-preview-details">
+                    <div>
+                      <span>To</span>
+                      <p>{message.actionPreview.recipient}</p>
+                    </div>
+
+                    <div>
+                      <span>Subject</span>
+                      <p>{message.actionPreview.subject}</p>
+                    </div>
+
+                    <div>
+                      <span>Message</span>
+                      <p className="email-body">
+                        {message.actionPreview.body}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="email-preview-note">
+                    Review these details before confirming. TaintGate will
+                    validate the action through its security gateway.
+                  </p>
+
+                  <div className="email-preview-actions">
+                    <button
+                      type="button"
+                      className="confirm-action-button"
+                      disabled={!!processingActionId}
+                      onClick={() =>
+                        handleAction(
+                          message.actionPreview.action_id,
+                          index,
+                          "confirm"
+                        )
+                      }
+                    >
+                      {processingActionId ===
+                        message.actionPreview.action_id ? (
+                        <LoaderCircle size={16} className="spin" />
+                      ) : (
+                        <Check size={16} />
+                      )}
+                      Confirm
+                    </button>
+
+                    <button
+                      type="button"
+                      className="cancel-action-button"
+                      disabled={!!processingActionId}
+                      onClick={() =>
+                        handleAction(
+                          message.actionPreview.action_id,
+                          index,
+                          "cancel"
+                        )
+                      }
+                    >
+                      <X size={16} />
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {message.actionStatus && (
+                <div
+                  className={`action-result ${message.actionStatus}`}
+                  role="status"
+                >
+                  {message.actionStatus === "executed" && (
+                    <Check size={16} />
+                  )}
+
+                  {message.actionStatus === "blocked" && (
+                    <Ban size={16} />
+                  )}
+
+                  {message.actionStatus === "cancelled" && (
+                    <X size={16} />
+                  )}
+
+                  <span>{message.actionMessage}</span>
                 </div>
               )}
             </div>
@@ -226,6 +414,7 @@ function Chat() {
       {error && (
         <div className="chat-error" role="alert">
           {error}
+
           <button
             type="button"
             onClick={() => setError("")}
@@ -242,7 +431,9 @@ function Chat() {
           type="file"
           accept=".pdf,.docx,.txt"
           hidden
-          onChange={(event) => uploadDocument(event.target.files?.[0])}
+          onChange={(event) =>
+            uploadDocument(event.target.files?.[0])
+          }
         />
 
         <button

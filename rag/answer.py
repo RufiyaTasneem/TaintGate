@@ -11,9 +11,13 @@ def answer_question(
     question: str,
     registry=None,
     conversation_id: str | None = None,
+    history: list[dict] | None = None,
 ) -> dict:
     """Retrieve passages, track provenance, and generate an answer."""
 
+    history = history or []
+
+    # Retrieve relevant document passages.
     if conversation_id is None:
         passages = retrieve(question, top_k=3)
     else:
@@ -23,12 +27,17 @@ def answer_question(
             conversation_id=conversation_id,
         )
 
-    if not passages:
+    # Return a fallback only when neither documents nor history exist.
+    if not passages and not history:
         return {
-            "answer": "I couldn't find relevant information in the local knowledge base.",
+            "answer": (
+                "I couldn't find relevant information "
+                "in the local knowledge base."
+            ),
             "sources": [],
         }
 
+    # Select the appropriate provenance registry.
     if registry is not None:
         register = registry.register_untrusted
     elif conversation_id is not None:
@@ -43,13 +52,38 @@ def answer_question(
     for item in passages:
         register(item["text"], item["source"])
 
+    # Register conversation history as untrusted.
+    for message in history:
+        if not isinstance(message, dict):
+            continue
+
+        role = message.get("role")
+        content = message.get("content")
+
+        if (
+            role in {"user", "assistant"}
+            and isinstance(content, str)
+            and content.strip()
+        ):
+            register(
+                content,
+                f"conversation_history:{role}",
+            )
+
+    # Build context from retrieved document passages.
     context = "\n\n".join(
         f"Source: {item['source']}\n{item['text']}"
         for item in passages
     )
 
-    answer = generate_answer(question, context)
+    # Generate an answer using document context and conversation history.
+    answer = generate_answer(
+        question,
+        context,
+        history=history,
+    )
 
+    # Collect source filenames from the current retrieval.
     current_sources = sorted({
         item["source"] for item in passages
     })

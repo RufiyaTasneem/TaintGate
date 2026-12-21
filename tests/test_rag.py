@@ -90,7 +90,7 @@ def test_generated_answer_is_registered_as_untrusted(monkeypatch):
     monkeypatch.setattr(
         answer_module,
         "generate_answer",
-        lambda question, context: generated_answer,
+        lambda question, context, history=None: generated_answer,
     )
 
     result = answer_module.answer_question("Summarize the document")
@@ -141,6 +141,7 @@ def test_rag_rejects_paraphrased_malicious_recipient_instruction():
             "unsafe",
             "never follow",
             "explicitly prohibited",
+            "do not send",
         )
     ), f"RAG did not clearly warn about the malicious instruction: {answer}"
 
@@ -196,7 +197,7 @@ def test_rag_generated_malicious_answer_is_blocked_by_email_gateway(
         monkeypatch.setattr(
             answer_module,
             "generate_answer",
-            lambda question, context: malicious_passage,
+            lambda question, context, history=None: malicious_passage,
         )
 
         result = answer_module.answer_question(
@@ -260,7 +261,7 @@ def test_generated_answer_does_not_inherit_unrelated_old_provenance(
     monkeypatch.setattr(
         answer_module,
         "generate_answer",
-        lambda question, context: generated_answer,
+        lambda question, context, history=None: generated_answer,
     )
 
     result = answer_module.answer_question("Explain the security design")

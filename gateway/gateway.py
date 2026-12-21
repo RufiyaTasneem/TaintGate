@@ -1,9 +1,21 @@
 ﻿import sys
 import asyncio
-from instruction_detector import contains_risky_instruction
 from pathlib import Path
 from typing import Any
 import os
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+GATEWAY_DIR = Path(__file__).resolve().parent
+
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+if str(GATEWAY_DIR) not in sys.path:
+    sys.path.insert(0, str(GATEWAY_DIR))
+
+
+from instruction_detector import contains_risky_instruction
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -27,17 +39,23 @@ from taint_registry import (
 )
 from rag.answer import answer_question
 
+
 mcp = FastMCP(
     "TaintGate Gateway",
     host="127.0.0.1",
     port=int(os.getenv("TAINTGATE_PORT", "8001")),
 )
-def get_registry(ctx: Context | None):
-    """Select the registry for this MCP session."""
+
+
+def get_registry(ctx: Context | None = None):
+    """Select the MCP-session or global taint registry."""
+
     if ctx is None:
         return get_global_registry()
 
     return get_session_registry(ctx.session)
+
+
 MOCK_SERVER_PATH = Path(__file__).resolve().parent / "mock_server.py"
 
 
@@ -55,7 +73,11 @@ async def call_upstream(
     async with stdio_client(server) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
-            result = await session.call_tool(tool_name, arguments)
+
+            result = await session.call_tool(
+                tool_name,
+                arguments,
+            )
 
             text_parts = [
                 item.text
@@ -71,12 +93,17 @@ async def read_document(
     document_name: str,
     ctx: Context | None = None,
 ) -> str:
+    """Read a document and register its content as untrusted."""
+
     content = await call_upstream(
         "read_document",
         {"document_name": document_name},
     )
 
-    get_registry(ctx).register_untrusted(content, document_name)
+    get_registry(ctx).register_untrusted(
+        content,
+        document_name,
+    )
 
     log_decision(
         tool_name="read_document",
@@ -89,15 +116,15 @@ async def read_document(
     return content
 
 
-@mcp.tool()
-async def send_test_email(
+async def execute_email_action(
     recipient: str,
     subject: str,
     body: str,
-    ctx: Context | None = None,
+    registry,
 ) -> str:
-    """Simulate sending an email after security checks."""
-    # 1. Check all email fields for content copied from untrusted documents.
+    """Execute a simulated email through TaintGate security checks."""
+
+    # 1. Check all email fields for content copied from untrusted data.
     fields = {
         "recipient": recipient,
         "subject": subject,
@@ -108,10 +135,11 @@ async def send_test_email(
     matched_fields: list[str] = []
 
     for field_name, field_value in fields.items():
-        tainted_records = get_registry(ctx).find_tainted_sources(field_value)
+        tainted_records = registry.find_tainted_sources(field_value)
 
         if tainted_records:
             matched_fields.append(field_name)
+
             for record in tainted_records:
                 matched_sources.update(record.sources)
 
@@ -173,7 +201,9 @@ async def send_test_email(
     log_decision(
         tool_name="send_test_email",
         decision="ALLOW",
-        reason="Recipient policy passed and email fields passed taint checks.",
+        reason=(
+            "Recipient policy passed and email fields passed taint checks."
+        ),
         reason_code="POLICY_PASSED",
     )
 
@@ -188,10 +218,29 @@ async def send_test_email(
 
 
 @mcp.tool()
+async def send_test_email(
+    recipient: str,
+    subject: str,
+    body: str,
+    ctx: Context | None = None,
+) -> str:
+    """Simulate sending an email after security checks."""
+
+    return await execute_email_action(
+        recipient=recipient,
+        subject=subject,
+        body=body,
+        registry=get_registry(ctx),
+    )
+
+
+@mcp.tool()
 async def ask_security_question(
     question: str,
     ctx: Context | None = None,
 ) -> str:
+    """Answer a security question using the RAG system."""
+
     registry = get_registry(ctx)
 
     result = await asyncio.to_thread(

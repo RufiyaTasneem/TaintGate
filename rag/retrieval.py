@@ -8,9 +8,31 @@ from rag.upload_store import get_upload, list_uploads
 DOCUMENTS_DIR = Path(__file__).resolve().parent.parent / "docs"
 
 
+STOP_WORDS = {
+    "what", "which", "who", "where", "when", "why", "how",
+    "does", "do", "did", "is", "are", "was", "were",
+    "the", "a", "an", "to", "of", "in", "on", "for",
+    "and", "or", "with", "by",
+}
+
+TOKEN_ALIASES = {
+    "currently": "current",
+    "approach": "method",
+    "uses": "use",
+    "using": "use",
+    "methods": "method",
+}
+
+
 def tokenize(text: str) -> set[str]:
-    """Extract simple lowercase word tokens."""
-    return set(re.findall(r"\b[a-z0-9]+\b", text.lower()))
+    """Extract normalized lowercase tokens while ignoring common stop words."""
+    tokens = re.findall(r"\b[a-z0-9]+\b", text.lower())
+
+    return {
+        TOKEN_ALIASES.get(token, token)
+        for token in tokens
+        if token not in STOP_WORDS
+    }
 
 
 def split_into_chunks(text: str) -> list[str]:

@@ -1007,3 +1007,36 @@ footer {
     margin-right: 12px;
   }
 }
+
+.chat-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.new-chat-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 13px;
+  border: 1px solid #8f7967;
+  border-radius: 20px;
+  background: #25251f;
+  color: #d5c2af;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.new-chat-button:hover:not(:disabled) {
+  background: #343027;
+  border-color: #c5a98e;
+}
+
+.new-chat-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
