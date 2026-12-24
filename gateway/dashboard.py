@@ -4,7 +4,9 @@ import asyncio
 import json
 import logging
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
 from uuid import uuid4
 
 import httpx
@@ -60,7 +62,7 @@ app = FastAPI(
 # Confirmation requests contain only conversation_id and action_id.
 pending_actions: dict[str, dict] = {}
 pending_actions_lock = asyncio.Lock()
-
+PENDING_ACTION_TTL = timedelta(minutes=5)
 # Incomplete email drafts stay isolated by conversation.
 email_drafts: dict[str, dict] = {}
 email_drafts_lock = asyncio.Lock()
@@ -350,6 +352,7 @@ async def chat_with_documents(request: ChatRequest):
                         "recipient": draft["recipient"],
                         "subject": draft["subject"],
                         "body": draft["body"],
+                        "expires_at": datetime.now(timezone.utc) + PENDING_ACTION_TTL,
                     }
 
                 answer = (
@@ -442,6 +445,17 @@ async def confirm_action(request: ConfirmActionRequest):
             raise HTTPException(
                 status_code=403,
                 detail="This action does not belong to this conversation.",
+            )
+
+        # Reject actions that have expired.
+        expires_at = action.get("expires_at")
+
+        if expires_at is None or datetime.now(timezone.utc) >= expires_at:
+            pending_actions.pop(request.action_id)
+
+            raise HTTPException(
+                status_code=410,
+                detail="This pending action has expired. Please create a new request.",
             )
 
         # Remove before execution to prevent duplicate confirmations.

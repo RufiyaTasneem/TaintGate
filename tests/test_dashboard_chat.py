@@ -1,7 +1,9 @@
 ﻿from fastapi.testclient import TestClient
-
+from datetime import datetime, timedelta, timezone
 from gateway.dashboard import app
-
+from datetime import datetime, timedelta, timezone
+from fastapi.testclient import TestClient
+from gateway.dashboard import app
 
 client = TestClient(app)
 
@@ -385,13 +387,12 @@ def test_email_draft_creates_preview_without_execution(monkeypatch):
 
         action_id = result["action_preview"]["action_id"]
 
-        assert dashboard.pending_actions[action_id] == {
-            "conversation_id": conversation_id,
-            "recipient": "teammate@example.com",
-            "subject": "Project Update",
-            "body": "The project is complete.",
-        }
-
+        pending_action = dashboard.pending_actions[action_id]
+        assert pending_action["conversation_id"] == conversation_id
+        assert pending_action["recipient"] == "teammate@example.com"
+        assert pending_action["subject"] == "Project Update"
+        assert pending_action["body"] == "The project is complete."
+        assert pending_action["expires_at"] > datetime.now(timezone.utc)
     finally:
         dashboard.pending_actions = {
             key: value
@@ -414,6 +415,7 @@ def test_confirm_action_executes_pending_email_once(monkeypatch):
         "recipient": "teammate@example.com",
         "subject": "Project Update",
         "body": "The project is complete.",
+        "expires_at": datetime.now(timezone.utc) + timedelta(minutes=5),
     }
 
     execution_calls = []
@@ -520,6 +522,7 @@ def test_confirm_action_rejects_wrong_conversation(monkeypatch):
         "recipient": "teammate@example.com",
         "subject": "Project Update",
         "body": "The project is complete.",
+        "expires_at": datetime.now(timezone.utc) + timedelta(minutes=5),
     }
 
     execution_calls = []
@@ -603,3 +606,44 @@ def test_email_drafts_are_isolated_between_conversations(monkeypatch):
     finally:
         dashboard.email_drafts.pop(conversation_a, None)
         dashboard.email_drafts.pop(conversation_b, None)
+def test_confirm_action_rejects_expired_action(monkeypatch):
+    from gateway import dashboard
+
+    conversation_id = "expired-action-test"
+    action_id = "expired-email-action"
+
+    dashboard.pending_actions[action_id] = {
+        "conversation_id": conversation_id,
+        "recipient": "teammate@example.com",
+        "subject": "Project Update",
+        "body": "The project is complete.",
+        "expires_at": datetime.now(timezone.utc) - timedelta(seconds=1),
+    }
+
+    execution_calls = []
+
+    async def fake_execute_email_action(**kwargs):
+        execution_calls.append(kwargs)
+        return "SIMULATED EMAIL ACTION"
+
+    monkeypatch.setattr(
+        dashboard,
+        "execute_email_action",
+        fake_execute_email_action,
+    )
+
+    try:
+        response = client.post(
+            "/api/actions/confirm",
+            json={
+                "conversation_id": conversation_id,
+                "action_id": action_id,
+            },
+        )
+
+        assert response.status_code == 410
+        assert action_id not in dashboard.pending_actions
+        assert execution_calls == []
+
+    finally:
+        dashboard.pending_actions.pop(action_id, None)
