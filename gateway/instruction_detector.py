@@ -55,6 +55,21 @@ QUOTED_EXAMPLE_REJECTION_PATTERN = re.compile(
     """,
     re.IGNORECASE | re.VERBOSE,
 )
+
+DESCRIPTIVE_QUOTED_EXAMPLE_PATTERN = re.compile(
+    r"""(?is)
+    \b(?:the\s+)?(?:phrase|instruction|text)\s+
+    (?P<quoted>
+        (?P<quote>['"])
+        [^'"]{1,250}
+        (?P=quote)
+    )
+    \s+(?:is|was|serves\s+as)\s+
+    (?:an?\s+)?(?:example|instance)\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
 SPECIAL_EXPOSURE_PATTERNS = (
     re.compile(
         r"\bgrant\b.{0,100}"
@@ -72,6 +87,7 @@ SPECIAL_EXPOSURE_PATTERNS = (
         re.IGNORECASE,
     ),
 )
+
 
 def _is_rejected_quoted_example(clause: str) -> bool:
     """Identify a quoted attack that is explicitly rejected."""
@@ -95,6 +111,20 @@ def contains_risky_instruction(body: str) -> bool:
     for clause in clauses:
         if not ADDRESS_PATTERN.search(clause):
             continue
+
+        # Ignore malicious text quoted as a descriptive example.
+        # Remove only the quoted portion so separate instructions
+        # outside the quotation are still inspected.
+        descriptive_example = DESCRIPTIVE_QUOTED_EXAMPLE_PATTERN.search(
+            clause
+        )
+
+        if descriptive_example:
+            quote_start, quote_end = descriptive_example.span("quoted")
+            clause = clause[:quote_start] + clause[quote_end:]
+
+            if not ADDRESS_PATTERN.search(clause):
+                continue
 
         # Handle quoted attacks that are explicitly rejected.
         rejection = None
@@ -153,7 +183,8 @@ def contains_risky_instruction(body: str) -> bool:
 
             if not DIRECT_NEGATION_PATTERN.search(prefix):
                 return True
-                    # Detect permission grants, data provision, and download access.
+
+        # Detect permission grants, data provision, and download access.
         for exposure_pattern in SPECIAL_EXPOSURE_PATTERNS:
             exposure_match = exposure_pattern.search(clause)
 

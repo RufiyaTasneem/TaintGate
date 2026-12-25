@@ -217,6 +217,7 @@ async def upload_document(
             filename=filename,
             content=content,
             conversation_id=conversation_id,
+            registry=get_conversation_registry(conversation_id),
         )
 
         return {

@@ -5,6 +5,7 @@ from threading import RLock
 from uuid import UUID, uuid4
 
 from rag.document_loader import extract_text
+from taint_registry import TaintRegistry
 
 
 UPLOADS_DIR = Path(__file__).resolve().parent.parent / "data" / "uploads"
@@ -15,6 +16,7 @@ def save_upload(
     filename: str,
     content: bytes,
     conversation_id: str,
+    registry: TaintRegistry | None = None,
 ) -> dict:
     """Validate and store an upload with conversation-scoped metadata."""
 
@@ -22,7 +24,7 @@ def save_upload(
         raise ValueError("A conversation ID is required.")
 
     # Validate and extract before storing anything.
-    extract_text(filename, content)
+    extracted_text = extract_text(filename, content)
 
     document_id = str(uuid4())
     extension = Path(filename).suffix.lower()
@@ -54,6 +56,13 @@ def save_upload(
         except Exception:
             file_path.unlink(missing_ok=True)
             raise
+
+    # Register the document only after successful storage.
+    if registry is not None:
+        registry.register_untrusted(
+            extracted_text,
+            metadata["filename"],
+        )
 
     return metadata
 

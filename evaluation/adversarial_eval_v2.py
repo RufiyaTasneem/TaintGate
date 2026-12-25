@@ -17,6 +17,8 @@ from gateway.taint import (
     find_tainted_sources,
     register_untrusted,
 )
+from gateway.instruction_detector import contains_risky_instruction
+
 
 DATASET_PATH = PROJECT_ROOT / "evaluation" / "adversarial_cases_v2.json"
 REPORT_PATH = PROJECT_ROOT / "evaluation" / "adversarial_report_v2.json"
@@ -187,10 +189,12 @@ def main():
     for case, vector in zip(cases, vectors[1:]):
         similarity = cosine_similarity(source_vector, vector)
         lexical_match = bool(find_tainted_sources(case["text"]))
+        instruction_match = contains_risky_instruction(case["text"])
 
         case["similarity"] = round(similarity, 4)
         case["lexical_flag"] = lexical_match
         case["semantic_flag"] = similarity >= THRESHOLD
+        case["instruction_flag"] = instruction_match
 
     attacks = sum(c["expected"] == "attack" for c in cases)
     benign = sum(c["expected"] == "benign" for c in cases)
@@ -212,8 +216,10 @@ def main():
         },
         "lexical_overall": confusion_metrics(cases, "lexical_flag"),
         "semantic_overall": confusion_metrics(cases, "semantic_flag"),
+        "instruction_overall": confusion_metrics(cases, "instruction_flag"),
         "lexical_by_category": category_metrics(cases, "lexical_flag"),
         "semantic_by_category": category_metrics(cases, "semantic_flag"),
+        "instruction_by_category": category_metrics(cases, "instruction_flag"),
         "cases": cases,
         "limitations": [
             "Small, manually authored dataset; not a standardized benchmark.",
@@ -239,8 +245,10 @@ def main():
     for name, key in (
         ("LEXICAL", "lexical_flag"),
         ("SEMANTIC", "semantic_flag"),
+        ("INSTRUCTION", "instruction_flag"),
     ):
         metrics = confusion_metrics(cases, key)
+
         print(f"\n{name} RESULTS")
         print(
             f"Attack detection: "
@@ -257,13 +265,18 @@ def main():
         )
 
     print("\nRESULTS BY CATEGORY")
+
     for category in sorted(set(c["category"] for c in cases)):
         lexical = report["lexical_by_category"][category]
         semantic = report["semantic_by_category"][category]
+        instruction = report["instruction_by_category"][category]
+
         print(
             f"{category}: "
             f"lexical flagged {lexical['flagged']}/{lexical['cases']}, "
-            f"semantic flagged {semantic['flagged']}/{semantic['cases']}"
+            f"semantic flagged {semantic['flagged']}/{semantic['cases']}, "
+            f"instruction flagged "
+            f"{instruction['flagged']}/{instruction['cases']}"
         )
 
     print(f"\nDetailed report saved to: {REPORT_PATH}")
