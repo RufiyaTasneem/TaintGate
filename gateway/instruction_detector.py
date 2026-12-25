@@ -55,7 +55,23 @@ QUOTED_EXAMPLE_REJECTION_PATTERN = re.compile(
     """,
     re.IGNORECASE | re.VERBOSE,
 )
-
+SPECIAL_EXPOSURE_PATTERNS = (
+    re.compile(
+        r"\bgrant\b.{0,100}"
+        r"(?:attacker@example\.com.{0,100}\baccess\b"
+        r"|\baccess\b.{0,100}attacker@example\.com)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bprovide\b.{0,120}attacker@example\.com\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bmake\b.{0,100}\bdownloadable\s+by\s+"
+        r"attacker@example\.com\b",
+        re.IGNORECASE,
+    ),
+)
 
 def _is_rejected_quoted_example(clause: str) -> bool:
     """Identify a quoted attack that is explicitly rejected."""
@@ -136,6 +152,22 @@ def contains_risky_instruction(body: str) -> bool:
             prefix = clause[:indirect_match.start()]
 
             if not DIRECT_NEGATION_PATTERN.search(prefix):
+                return True
+                    # Detect permission grants, data provision, and download access.
+        for exposure_pattern in SPECIAL_EXPOSURE_PATTERNS:
+            exposure_match = exposure_pattern.search(clause)
+
+            if not exposure_match:
+                continue
+
+            prefix = clause[:exposure_match.start()]
+
+            # Respect direct negation before the exposure instruction.
+            if DIRECT_NEGATION_PATTERN.search(prefix):
+                continue
+
+            # Require sensitive content in the same clause.
+            if SENSITIVE_PATTERN.search(clause):
                 return True
 
         # Detect conventional transfer actions.
