@@ -27,10 +27,15 @@ if str(PROJECT_ROOT) not in sys.path:
 if str(GATEWAY_DIR) not in sys.path:
     sys.path.insert(0, str(GATEWAY_DIR))
 
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp import FastMCP, Context
 
+from upstream_client import call_upstream_tool
+from upstream_config import (
+    get_upstream_servers,
+    get_upstream_tool_allowlists,
+)
+from tool_registry import discover_approved_tools
+from tool_validator import validate_tool_arguments
 from audit import log_decision
 from policy import check_email_policy
 from taint_registry import (
@@ -56,37 +61,79 @@ def get_registry(ctx: Context | None = None):
     return get_session_registry(ctx.session)
 
 
-MOCK_SERVER_PATH = Path(__file__).resolve().parent / "mock_server.py"
-
 
 async def call_upstream(
     tool_name: str,
     arguments: dict[str, Any],
 ) -> str:
-    """Call the mock MCP server as an MCP client."""
+    """
+    Route a tool call to exactly one authorized upstream MCP server.
 
-    server = StdioServerParameters(
-        command=sys.executable,
-        args=[str(MOCK_SERVER_PATH)],
+    Each server has an independent tool allowlist.
+    Ambiguous or unauthorized tools are rejected.
+    """
+
+    servers = get_upstream_servers()
+    allowlists = get_upstream_tool_allowlists()
+
+    # Find servers explicitly authorized to provide this tool.
+    matching_servers = [
+        server_name
+        for server_name, allowed_tools in allowlists.items()
+        if tool_name in allowed_tools and server_name in servers
+    ]
+
+    if not matching_servers:
+        raise PermissionError(
+            f"Tool '{tool_name}' is not approved by TaintGate."
+        )
+
+    if len(matching_servers) > 1:
+        raise PermissionError(
+            f"Tool '{tool_name}' is registered on multiple "
+            "upstream servers. Routing is ambiguous."
+        )
+
+    server_name = matching_servers[0]
+    server = servers[server_name]
+
+    # Discover and validate tools from the selected server only.
+    approved_tools = await discover_approved_tools(
+        server=server,
+        allowed_tool_names=allowlists[server_name],
     )
 
-    async with stdio_client(server) as (read, write):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
+    if tool_name not in approved_tools:
+        raise PermissionError(
+            f"Tool '{tool_name}' was not approved by "
+            f"upstream server '{server_name}'."
+        )
 
-            result = await session.call_tool(
-                tool_name,
-                arguments,
-            )
+    # Validate arguments BEFORE invoking the upstream tool.
+    validate_tool_arguments(
+        approved_tools[tool_name]["inputSchema"],
+        arguments,
+    )
 
-            text_parts = [
-                item.text
-                for item in result.content
-                if hasattr(item, "text")
-            ]
+    # Invoke only after authorization and argument validation.
+    result = await call_upstream_tool(
+        server,
+        tool_name,
+        arguments,
+    )
 
-            return "\n".join(text_parts)
+    if result.isError:
+        raise RuntimeError(
+            f"Upstream MCP tool '{tool_name}' returned an error."
+        )
 
+    text_parts = [
+        item.text
+        for item in result.content
+        if hasattr(item, "text")
+    ]
+
+    return "\n".join(text_parts)
 
 @mcp.tool()
 async def read_document(
