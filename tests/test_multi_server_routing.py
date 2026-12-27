@@ -1,10 +1,49 @@
+import json
+import sys
+from pathlib import Path
+
 import pytest
+
 from gateway.gateway import call_upstream
 from gateway.upstream_config import (
+    MOCK_SERVER_PATH,
     get_upstream_servers,
     get_upstream_tool_allowlists,
 )
 from gateway.tool_registry import discover_approved_tools
+
+
+FILES_SERVER_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "gateway"
+    / "files_server.py"
+)
+
+
+@pytest.fixture(autouse=True)
+def configure_test_upstream_servers(monkeypatch):
+    config = {
+        "mock": {
+            "command": sys.executable,
+            "args": [str(MOCK_SERVER_PATH)],
+            "tools": [
+                "read_document",
+                "send_test_email",
+            ],
+        },
+        "files": {
+            "command": sys.executable,
+            "args": [str(FILES_SERVER_PATH)],
+            "tools": [
+                "search_files",
+            ],
+        },
+    }
+
+    monkeypatch.setenv(
+        "TAINTGATE_UPSTREAM_SERVERS",
+        json.dumps(config),
+    )
 
 @pytest.mark.asyncio
 async def test_routes_search_files_to_files_server():
