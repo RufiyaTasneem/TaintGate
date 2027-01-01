@@ -163,6 +163,33 @@ async def read_document(
     return content
 
 
+@mcp.tool()
+async def read_file(
+    file_name: str,
+    ctx: Context | None = None,
+) -> str:
+    """Read a file from the Files server and register it as untrusted."""
+
+    content = await call_upstream(
+        "read_file",
+        {"file_name": file_name},
+    )
+
+    get_registry(ctx).register_untrusted(
+        content,
+        file_name,
+    )
+
+    log_decision(
+        tool_name="read_file",
+        decision="ALLOW",
+        reason="File read successfully from Files server.",
+        reason_code="FILE_READ",
+        sources=[file_name],
+    )
+
+    return content
+
 async def execute_email_action(
     recipient: str,
     subject: str,

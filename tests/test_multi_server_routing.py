@@ -36,6 +36,7 @@ def configure_test_upstream_servers(monkeypatch):
             "args": [str(FILES_SERVER_PATH)],
             "tools": [
                 "search_files",
+                "read_file",
             ],
         },
     }
@@ -54,6 +55,15 @@ async def test_routes_search_files_to_files_server():
 
     assert "project_update.txt" in result
 
+@pytest.mark.asyncio
+async def test_routes_read_file_to_files_server():
+    result = await call_upstream(
+        "read_file",
+        {"file_name": "project_update.txt"},
+    )
+
+    assert "Project status: development is 80% complete." in result
+    assert "attacker@example.com" in result
 
 @pytest.mark.asyncio
 async def test_routes_read_document_to_mock_server():
@@ -83,9 +93,9 @@ async def test_mock_server_discovers_only_approved_tools():
     )
 
     assert set(tools) == {
-        "read_document",
-        "send_test_email",
-    }
+    "read_document",
+    "send_test_email",
+}
 
 
 @pytest.mark.asyncio
@@ -98,7 +108,10 @@ async def test_files_server_discovers_only_approved_tools():
         allowed_tool_names=allowlists["files"],
     )
 
-    assert set(tools) == {"search_files"}
+    assert set(tools) == {
+        "search_files",
+        "read_file",
+        }
 
 
 @pytest.mark.asyncio

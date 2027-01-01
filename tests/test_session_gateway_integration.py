@@ -1,5 +1,6 @@
 ﻿
 import asyncio
+import json
 import os
 import socket
 import subprocess
@@ -16,7 +17,16 @@ GATEWAY_PATH = (
     / "gateway.py"
 )
 
+MOCK_SERVER_PATH = (
+    GATEWAY_PATH.parent / "mock_server.py"
+)
+
+FILES_SERVER_PATH = (
+    GATEWAY_PATH.parent / "files_server.py"
+)
+
 HOST = "127.0.0.1"
+
 TEST_BODY = "Project status: development is 80% complete."
 
 
@@ -49,10 +59,13 @@ async def wait_for_gateway(process, port):
             writer.close()
             await writer.wait_closed()
             return
+
         except (OSError, asyncio.TimeoutError):
             await asyncio.sleep(0.5)
 
-    raise TimeoutError("Gateway did not start within 30 seconds.")
+    raise TimeoutError(
+        "Gateway did not start within 30 seconds."
+    )
 
 
 async def run_cross_session_test():
@@ -60,8 +73,28 @@ async def run_cross_session_test():
     gateway_url = f"http://{HOST}:{port}/mcp"
 
     env = os.environ.copy()
+
     env["TAINTGATE_TRANSPORT"] = "streamable-http"
     env["TAINTGATE_PORT"] = str(port)
+
+    env["TAINTGATE_UPSTREAM_SERVERS"] = json.dumps({
+        "mock": {
+            "command": sys.executable,
+            "args": [str(MOCK_SERVER_PATH)],
+            "tools": [
+                "read_document",
+                "send_test_email",
+            ],
+        },
+        "files": {
+            "command": sys.executable,
+            "args": [str(FILES_SERVER_PATH)],
+            "tools": [
+                "search_files",
+                "read_file",
+            ],
+        },
+    })
 
     process = subprocess.Popen(
         [sys.executable, str(GATEWAY_PATH)],
@@ -74,31 +107,48 @@ async def run_cross_session_test():
         await wait_for_gateway(process, port)
 
         async with streamable_http_client(gateway_url) as (
-            read_a, write_a, get_session_id_a
+            read_a,
+            write_a,
+            get_session_id_a,
         ):
             async with ClientSession(read_a, write_a) as session_a:
                 await session_a.initialize()
+
                 session_a_id = get_session_id_a()
+
                 assert session_a_id is not None
 
                 async with streamable_http_client(gateway_url) as (
-                    read_b, write_b, get_session_id_b
+                    read_b,
+                    write_b,
+                    get_session_id_b,
                 ):
-                    async with ClientSession(read_b, write_b) as session_b:
+                    async with ClientSession(
+                        read_b,
+                        write_b,
+                    ) as session_b:
+
                         await session_b.initialize()
+
                         session_b_id = get_session_id_b()
+
                         assert session_b_id is not None
+
                         assert session_a_id != session_b_id, (
                             "Both MCP clients received the same session ID."
                         )
 
-                        # Session A reads the untrusted document.
+                        # Session A reads untrusted content
+                        # from the Files upstream server.
                         await session_a.call_tool(
-                            "read_document",
-                            {"document_name": "project_update.txt"},
+                            "read_file",
+                            {
+                                "file_name": "project_update.txt",
+                            },
                         )
 
-                        # The same text must be blocked in Session A.
+                        # Session A attempts to send the same
+                        # content through the Mock server.
                         result_a = await session_a.call_tool(
                             "send_test_email",
                             {
@@ -107,10 +157,16 @@ async def run_cross_session_test():
                                 "body": TEST_BODY,
                             },
                         )
+
                         response_a = get_response(result_a)
 
                         assert "BLOCKED by TaintGate" in response_a, (
                             f"Session A was not blocked: {response_a}"
+                        )
+
+                        assert "project_update.txt" in response_a, (
+                            "Original taint source was not identified: "
+                            f"{response_a}"
                         )
 
                         # Session B has not read the document.
@@ -123,6 +179,7 @@ async def run_cross_session_test():
                                 "body": TEST_BODY,
                             },
                         )
+
                         response_b = get_response(result_b)
 
                         assert "SIMULATED EMAIL ACTION" in response_b, (
@@ -132,8 +189,10 @@ async def run_cross_session_test():
 
     finally:
         process.terminate()
+
         try:
             process.wait(timeout=5)
+
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
