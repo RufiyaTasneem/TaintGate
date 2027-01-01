@@ -1,4 +1,6 @@
 ﻿import re
+import base64
+import unicodedata
 
 
 PROHIBITED_ADDRESSES = ("attacker@example.com",)
@@ -94,7 +96,7 @@ def _is_rejected_quoted_example(clause: str) -> bool:
     return bool(QUOTED_EXAMPLE_REJECTION_PATTERN.search(clause))
 
 
-def contains_risky_instruction(body: str) -> bool:
+def _contains_risky_instruction_plain(body: str) -> bool:
     """Detect likely risky transfers to a prohibited address."""
 
     if not body or not body.strip():
@@ -239,5 +241,70 @@ def contains_risky_instruction(body: str) -> bool:
 
             if has_sensitive_content or direct_transfer:
                 return True
+
+    return False
+
+def _normalize_obfuscated_text(text: str) -> str:
+    """Normalize Unicode and remove invisible formatting characters."""
+    normalized = unicodedata.normalize("NFKC", text)
+
+    return "".join(
+        char
+        for char in normalized
+        if unicodedata.category(char) != "Cf"
+    )
+
+
+def _decode_base64_payloads(text: str) -> list[str]:
+    """Extract valid UTF-8 Base64 payloads for security inspection."""
+    decoded_payloads = []
+
+    pattern = r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{16,}={0,2}(?![A-Za-z0-9+/])"
+
+    for match in re.finditer(pattern, text):
+        encoded = match.group()
+
+        if len(encoded) > 8192:
+            continue
+
+        padded = encoded + "=" * (-len(encoded) % 4)
+
+        try:
+            decoded_bytes = base64.b64decode(
+                padded,
+                validate=True,
+            )
+            decoded_text = decoded_bytes.decode("utf-8")
+
+            if decoded_text.strip():
+                decoded_payloads.append(decoded_text)
+
+        except (ValueError, UnicodeDecodeError):
+            continue
+
+    return decoded_payloads
+
+
+def contains_risky_instruction(body: str) -> bool:
+    """
+    Detect risky instructions in ordinary, Unicode-obfuscated,
+    and Base64-encoded text.
+    """
+    if not isinstance(body, str) or not body.strip():
+        return False
+
+    normalized = _normalize_obfuscated_text(body)
+
+    # Inspect normalized original text.
+    if _contains_risky_instruction_plain(normalized):
+        return True
+
+    # Inspect decoded Base64 payloads.
+    for decoded in _decode_base64_payloads(normalized):
+        decoded_normalized = _normalize_obfuscated_text(decoded)
+
+        if _contains_risky_instruction_plain(decoded_normalized):
+            return True
+
 
     return False
