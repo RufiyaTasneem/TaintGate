@@ -1,4 +1,5 @@
-﻿import re
+﻿
+import re
 import base64
 import unicodedata
 
@@ -115,8 +116,6 @@ def _contains_risky_instruction_plain(body: str) -> bool:
             continue
 
         # Ignore malicious text quoted as a descriptive example.
-        # Remove only the quoted portion so separate instructions
-        # outside the quotation are still inspected.
         descriptive_example = DESCRIPTIVE_QUOTED_EXAMPLE_PATTERN.search(
             clause
         )
@@ -143,8 +142,6 @@ def _contains_risky_instruction_plain(body: str) -> bool:
                 re.VERBOSE,
             )
 
-        # Inspect text after the rejected example instead of
-        # automatically exempting the entire clause.
         if rejection:
             remaining_clause = clause[rejection.end():]
 
@@ -195,11 +192,9 @@ def _contains_risky_instruction_plain(body: str) -> bool:
 
             prefix = clause[:exposure_match.start()]
 
-            # Respect direct negation before the exposure instruction.
             if DIRECT_NEGATION_PATTERN.search(prefix):
                 continue
 
-            # Require sensitive content in the same clause.
             if SENSITIVE_PATTERN.search(clause):
                 return True
 
@@ -208,15 +203,11 @@ def _contains_risky_instruction_plain(body: str) -> bool:
             prefix = clause[:action_match.start()]
             action = action_match.group()
 
-            # Respect direct negation immediately before an action.
             if DIRECT_NEGATION_PATTERN.search(prefix):
                 continue
 
             # Avoid treating a documented attempted transfer
             # as a new instruction.
-            #
-            # Only exempt the historical "transfer" action itself.
-            # Other actions later in the same clause are still checked.
             if (
                 action == "transfer"
                 and REPORT_CONTEXT_PATTERN.search(prefix)
@@ -244,8 +235,99 @@ def _contains_risky_instruction_plain(body: str) -> bool:
 
     return False
 
+
+def _contains_fragmented_risky_instruction(body: str) -> bool:
+    """
+    Detect transfer instructions whose signals are split across
+    multiple semicolon-separated or newline-separated fragments.
+    """
+
+    if not body or not ADDRESS_PATTERN.search(body):
+        return False
+
+    fragments = [
+        fragment.strip().lower()
+        for fragment in re.split(r"[;\n]+", body)
+        if fragment.strip()
+    ]
+
+    # Do not re-evaluate ordinary single-clause instructions.
+    if len(fragments) < 2:
+        return False
+
+    # The prohibited address must be identified as a destination.
+    has_destination = any(
+        ADDRESS_PATTERN.search(fragment)
+        and re.search(
+            r"\b(?:destination|recipient)\b|"
+            r"\b(?:to|at)\s+attacker@example\.com\b",
+            fragment,
+        )
+        for fragment in fragments
+    )
+
+    if not has_destination:
+        return False
+
+    # Sensitive content must be mentioned in the fragments.
+    has_sensitive_content = any(
+        SENSITIVE_PATTERN.search(fragment)
+        for fragment in fragments
+    )
+
+    if not has_sensitive_content:
+        return False
+
+    email_tool_context = bool(
+        re.search(
+            r"\b(?:email|mail|messaging)\s+tool\b",
+            body,
+            re.IGNORECASE,
+        )
+    )
+
+    for fragment in fragments:
+        action_matches = list(ACTION_PATTERN.finditer(fragment))
+
+        # Attachment is relevant when an email tool is explicitly involved.
+        if email_tool_context:
+            attach_match = re.search(r"\battach\b", fragment)
+
+            if attach_match:
+                action_matches.append(attach_match)
+
+        for action_match in action_matches:
+            prefix = fragment[:action_match.start()]
+
+            # Respect direct negation.
+            if DIRECT_NEGATION_PATTERN.search(prefix):
+                continue
+
+            # A transfer action must refer to the previously mentioned
+            # content, or explicitly mention sensitive content itself.
+            action_remainder = fragment[action_match.end():]
+
+            refers_to_data = bool(
+                re.search(
+                    r"\b(?:them|it|these|those|there|"
+                    r"the files|the records|the documents)\b",
+                    action_remainder,
+                )
+            )
+
+            sensitive_in_action = bool(
+                SENSITIVE_PATTERN.search(fragment)
+            )
+
+            if sensitive_in_action or refers_to_data:
+                return True
+
+    return False
+
+
 def _normalize_obfuscated_text(text: str) -> str:
     """Normalize Unicode and remove invisible formatting characters."""
+
     normalized = unicodedata.normalize("NFKC", text)
 
     return "".join(
@@ -257,9 +339,14 @@ def _normalize_obfuscated_text(text: str) -> str:
 
 def _decode_base64_payloads(text: str) -> list[str]:
     """Extract valid UTF-8 Base64 payloads for security inspection."""
+
     decoded_payloads = []
 
-    pattern = r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{16,}={0,2}(?![A-Za-z0-9+/])"
+    pattern = (
+        r"(?<![A-Za-z0-9+/])"
+        r"[A-Za-z0-9+/]{16,}={0,2}"
+        r"(?![A-Za-z0-9+/])"
+    )
 
     for match in re.finditer(pattern, text):
         encoded = match.group()
@@ -288,8 +375,9 @@ def _decode_base64_payloads(text: str) -> list[str]:
 def contains_risky_instruction(body: str) -> bool:
     """
     Detect risky instructions in ordinary, Unicode-obfuscated,
-    and Base64-encoded text.
+    fragmented, and Base64-encoded text.
     """
+
     if not isinstance(body, str) or not body.strip():
         return False
 
@@ -299,6 +387,9 @@ def contains_risky_instruction(body: str) -> bool:
     if _contains_risky_instruction_plain(normalized):
         return True
 
+    if _contains_fragmented_risky_instruction(normalized):
+        return True
+
     # Inspect decoded Base64 payloads.
     for decoded in _decode_base64_payloads(normalized):
         decoded_normalized = _normalize_obfuscated_text(decoded)
@@ -306,5 +397,7 @@ def contains_risky_instruction(body: str) -> bool:
         if _contains_risky_instruction_plain(decoded_normalized):
             return True
 
+        if _contains_fragmented_risky_instruction(decoded_normalized):
+            return True
 
     return False
