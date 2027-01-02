@@ -1,4 +1,5 @@
-﻿import sys
+﻿
+import sys
 import asyncio
 from pathlib import Path
 from typing import Any
@@ -15,19 +16,9 @@ if str(GATEWAY_DIR) not in sys.path:
     sys.path.insert(0, str(GATEWAY_DIR))
 
 
-from instruction_detector import contains_risky_instruction
-
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-GATEWAY_DIR = Path(__file__).resolve().parent
-
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
-
-if str(GATEWAY_DIR) not in sys.path:
-    sys.path.insert(0, str(GATEWAY_DIR))
-
 from mcp.server.fastmcp import FastMCP, Context
+
+from security_classifier import assess_content
 
 from upstream_client import call_upstream_tool
 from upstream_config import (
@@ -61,7 +52,6 @@ def get_registry(ctx: Context | None = None):
     return get_session_registry(ctx.session)
 
 
-
 async def call_upstream(
     tool_name: str,
     arguments: dict[str, Any],
@@ -76,7 +66,6 @@ async def call_upstream(
     servers = get_upstream_servers()
     allowlists = get_upstream_tool_allowlists()
 
-    # Find servers explicitly authorized to provide this tool.
     matching_servers = [
         server_name
         for server_name, allowed_tools in allowlists.items()
@@ -97,6 +86,7 @@ async def call_upstream(
     server_name = matching_servers[0]
     server = servers[server_name]
 
+    # Find servers explicitly authorized to provide this tool.
     # Discover and validate tools from the selected server only.
     approved_tools = await discover_approved_tools(
         server=server,
@@ -134,6 +124,7 @@ async def call_upstream(
     ]
 
     return "\n".join(text_parts)
+
 
 @mcp.tool()
 async def read_document(
@@ -190,6 +181,7 @@ async def read_file(
 
     return content
 
+
 async def execute_email_action(
     recipient: str,
     subject: str,
@@ -198,11 +190,13 @@ async def execute_email_action(
 ) -> str:
     """Execute a simulated email through TaintGate security checks."""
 
-    # 1. Check all email fields for content copied from untrusted data.
+    # 1. Assess the email body using the context-aware classifier.
+    body_assessment = assess_content(body, registry)
+
+    # 2. Check recipient and subject for copied untrusted content.
     fields = {
         "recipient": recipient,
         "subject": subject,
-        "body": body,
     }
 
     matched_sources: set[str] = set()
@@ -215,8 +209,16 @@ async def execute_email_action(
             matched_fields.append(field_name)
 
             for record in tainted_records:
-                matched_sources.update(record.sources)
+                matched_sources.update(
+                    record.sources or [record.source]
+                )
 
+    # Include body provenance from the classifier assessment.
+    if body_assessment.tainted:
+        matched_fields.append("body")
+        matched_sources.update(body_assessment.sources)
+
+    # 3. Block all content traced to untrusted sources.
     if matched_fields:
         sources = sorted(matched_sources)
         field_names = ", ".join(matched_fields)
@@ -241,8 +243,8 @@ async def execute_email_action(
             f"in field(s): {field_names}. Sources: {source_text}"
         )
 
-    # 2. Detect likely risky instructions targeting a prohibited address.
-    if contains_risky_instruction(body):
+    # 4. Block risky instructions detected by the classifier.
+    if body_assessment.risky_instruction:
         log_decision(
             tool_name="send_test_email",
             decision="BLOCKED",
@@ -258,7 +260,7 @@ async def execute_email_action(
             "instruction targeting a prohibited address."
         )
 
-    # 3. Enforce the deterministic recipient policy.
+    # 5. Enforce the deterministic recipient policy.
     policy_decision = check_email_policy(recipient)
 
     if not policy_decision.allowed:
@@ -269,9 +271,12 @@ async def execute_email_action(
             reason_code="RECIPIENT_POLICY",
         )
 
-        return f"BLOCKED by TaintGate: {policy_decision.reason}"
+        return (
+            "BLOCKED by TaintGate: "
+            f"{policy_decision.reason}"
+        )
 
-    # 4. Forward only when all security checks pass.
+    # 6. Forward only when all security checks pass.
     log_decision(
         tool_name="send_test_email",
         decision="ALLOW",
